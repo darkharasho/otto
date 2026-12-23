@@ -3,6 +3,7 @@
 
   asc-submit.py status <bundle-id>
   asc-submit.py submit <bundle-id> <NAME+NUMBER> [--whats-new TEXT] [--replace-waiting] [--wait MINUTES]
+  asc-submit.py keepalive-version <bundle-id> <NAME>  version a keep-alive rebuild of NAME uploads as
   asc-submit.py newest-build <bundle-id>      prints NAME+NUMBER DAYS-SINCE-UPLOAD, or none
 
   env: ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID
@@ -17,6 +18,7 @@ progress); without it, the submission stops.
 Never prints keys.
 """
 import argparse
+import subprocess
 from datetime import datetime, timezone
 import importlib.util
 import json
@@ -81,6 +83,11 @@ class Asc:
 
 def rel(kind, ident):
     return {"data": {"type": kind, "id": ident}}
+
+
+# Versions that need nothing more from us: approved or live.
+DONE = {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION", "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE",
+        "PROCESSING_FOR_APP_STORE", "PROCESSING_FOR_DISTRIBUTION", "ACCEPTED"}
 
 
 def state(version: dict) -> str:
@@ -201,6 +208,47 @@ def submit(asc: Asc, app: str, release: str, whats_new: str | None, replace_wait
     print(f"Submitted FamChat {name} ({number}) for App Store review: review submission {submission['id']}")
 
 
+def version_key(name: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else 0 for p in name.split("."))
+
+
+def keepalive_version(asc, app: str, name: str) -> str:
+    """NAME if App Store Connect still takes builds of it, else the next patch above the newest
+    approved or live version (Apple refuses builds of a version at or below one it approved)."""
+    closed = [v["attributes"]["versionString"] for v in versions(asc, app) if state(v) in DONE]
+    top = max(closed, key=version_key, default=None)
+    if top is None or version_key(name) > version_key(top):
+        return name
+    major, minor, patch = (top.split(".") + ["0", "0"])[:3]
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
+def tag_commit(tag: str) -> str | None:
+    r = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def native_tags(prefix: str, name: str) -> list[str]:
+    r = subprocess.run(["git", "tag", "-l", f"{prefix}{name}+*"], capture_output=True, text=True)
+    return r.stdout.split()
+
+
+def same_code_as_live(asc, app: str, release: str) -> str | None:
+    """The approved/live version whose native tag is on the same commit as build RELEASE's (a
+    TestFlight keep-alive rebuild of code the App Store already runs), or None."""
+    prefix = os.environ.get("NATIVE_TAG_PREFIX", "native") + "/ios/"
+    mine = tag_commit(prefix + release)
+    if not mine:
+        return None
+    for v in versions(asc, app):
+        if state(v) in DONE:
+            name = v["attributes"]["versionString"]
+            if any(tag_commit(t) == mine for t in native_tags(prefix, name)):
+                return name
+    return None
+
+
 def newest_build(asc, app: str, now: datetime) -> tuple[str, int] | None:
     """The newest uploaded build as ("NAME+NUMBER", whole days since upload), or None."""
     builds = asc.get("/v1/builds", **{"filter[app]": app, "sort": "-uploadedDate", "limit": "1",
@@ -216,7 +264,7 @@ def newest_build(asc, app: str, now: datetime) -> tuple[str, int] | None:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["status", "submit", "newest-build"])
+    p.add_argument("command", choices=["status", "submit", "newest-build", "keepalive-version"])
     p.add_argument("bundle_id")
     p.add_argument("release", nargs="?")
     p.add_argument("--whats-new")
@@ -226,7 +274,11 @@ def main() -> int:
     try:
         asc = Asc()
         app = app_id(asc, args.bundle_id)
-        if args.command == "newest-build":
+        if args.command == "keepalive-version":
+            if not args.release:
+                p.error("keepalive-version needs NAME")
+            print(keepalive_version(asc, app, args.release))
+        elif args.command == "newest-build":
             found = newest_build(asc, app, datetime.now(timezone.utc))
             print(f"{found[0]} {found[1]}" if found else "none")
         elif args.command == "status":

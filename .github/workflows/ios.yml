@@ -45,6 +45,9 @@ on:
       keepalive_tag:
         description: "TestFlight keep-alive: rebuild this v* tag's source as a new build (run on main; set by testflight-keepalive.yml)"
         default: ""
+      keepalive_version:
+        description: "With keepalive_tag: the version to upload as (default: the tag's; the keep-alive bumps it when that one is approved or live)"
+        default: ""
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -91,10 +94,11 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           KEEPALIVE_TAG: ${{ inputs.keepalive_tag }}
+          KEEPALIVE_VERSION: ${{ inputs.keepalive_version }}
         run: |
           pkg=$(node -p "require('../package.json').version")
           if [ -n "$KEEPALIVE_TAG" ]; then
-            name="${KEEPALIVE_TAG#v}"
+            name="${KEEPALIVE_VERSION:-${KEEPALIVE_TAG#v}}"
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name="${GITHUB_REF_NAME#v}"
           elif [ -n "$INPUT_VERSION" ]; then
