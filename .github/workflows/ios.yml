@@ -42,6 +42,9 @@ on:
         description: Upload to TestFlight
         type: boolean
         default: true
+      keepalive_tag:
+        description: "TestFlight keep-alive: rebuild this v* tag's source as a new build (run on main; set by testflight-keepalive.yml)"
+        default: ""
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -68,6 +71,7 @@ jobs:
       EXPO_PROJECT_ID: ${{ vars.EXPO_PROJECT_ID }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.keepalive_tag }}" }
 
       - uses: actions/setup-node@v4
         with:
@@ -86,9 +90,12 @@ jobs:
       - name: Version
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          KEEPALIVE_TAG: ${{ inputs.keepalive_tag }}
         run: |
           pkg=$(node -p "require('../package.json').version")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [ -n "$KEEPALIVE_TAG" ]; then
+            name="${KEEPALIVE_TAG#v}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name="${GITHUB_REF_NAME#v}"
           elif [ -n "$INPUT_VERSION" ]; then
             name="${INPUT_VERSION#v}"
@@ -214,12 +221,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ needs.ios.outputs.shipped }}
+          KEEPALIVE_TAG: ${{ inputs.keepalive_tag }}
         run: |
+          # A keep-alive build is the v* tag's source, so its tag points there (the native checks
+          # compare against it), not at main.
+          sha="$GITHUB_SHA"
+          [ -z "$KEEPALIVE_TAG" ] || sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$KEEPALIVE_TAG" -q .sha)"
           ref="refs/tags/native/ios/$RELEASE"
           if gh api "repos/$GITHUB_REPOSITORY/git/$ref" --silent 2>/dev/null; then
             echo "$ref already exists"
           else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --silent
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$ref" -f sha="$sha" --silent
             echo "Tagged $ref" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
